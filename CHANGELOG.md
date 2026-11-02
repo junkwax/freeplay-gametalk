@@ -1,10 +1,11 @@
 # Changelog
 
-## 0.10.1 - 2026-11-01
+## 0.10.2 - 2026-11-02
 
-**0.10.1 does not match 0.10.0 players.** The emulator core changed how it
+**0.10.2 does not match 0.10.0 players.** The emulator core changed how it
 loads the Wolf-unit MK2 set, and two cores that load it differently fall out
-of sync, so matchmaking only pairs 0.10.1 with 0.10.1. Update both sides.
+of sync, so matchmaking only pairs 0.10.2 with 0.10.2. Update both sides.
+There is no 0.10.1 release.
 
 ### Fixed
 
