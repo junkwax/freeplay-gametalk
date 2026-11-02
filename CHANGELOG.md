@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.1 - 2026-11-01
+
+**0.10.1 does not match 0.10.0 players.** The emulator core changed how it
+loads the Wolf-unit MK2 set, and two cores that load it differently fall out
+of sync, so matchmaking only pairs 0.10.1 with 0.10.1. Update both sides.
+
+### Fixed
+
+- MK2 on the Wolf unit (`umk3.zip`) now loads its extra image ROM chips
+  (u102-u109, u114-u117). The core skipped them, so that part of image ROM
+  read as empty and the game ran with missing data. Its extra sound chips
+  (u6-u9) were already loaded. A retail UMK3 set, which has no such chips,
+  still loads.
+
 ## 0.10.0 - 2026-10-15
 
 **0.10.0 does not match 0.9.x players.** The netcode library moved from GGRS

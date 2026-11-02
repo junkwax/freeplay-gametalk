@@ -1,8 +1,8 @@
 diff --git a/src/burn/drv/midway/d_wunit.cpp b/src/burn/drv/midway/d_wunit.cpp
-index 0a77c1a..fe93a28 100644
+index 0a77c1a..33af7cd 100644
 --- a/src/burn/drv/midway/d_wunit.cpp
 +++ b/src/burn/drv/midway/d_wunit.cpp
-@@ -804,6 +804,14 @@ static struct BurnRomInfo umk3RomDesc[] = {
+@@ -804,6 +804,31 @@ static struct BurnRomInfo umk3RomDesc[] = {
  	{ "umk-u110.bin",	0x100000, 0x0038f205, 3 | BRF_GRA | BRF_ESS | WUNIT_GFX(0x14, 3) }, // 25
  	
  	{ "463_mk3_ultimate.u64", 0x1009, 0x4f425218, 0 | BRF_OPT },
@@ -14,11 +14,28 @@ index 0a77c1a..fe93a28 100644
 +	{ "mk2wolf_sound_rom_u7.u7",	0x100000, 0x4d4b3207, 2 | BRF_PRG | BRF_OPT }, // 28
 +	{ "mk2wolf_sound_rom_u8.u8",	0x100000, 0x4d4b3208, 2 | BRF_PRG | BRF_OPT }, // 29
 +	{ "mk2wolf_sound_rom_u9.u9",	0x100000, 0x4d4b3209, 2 | BRF_PRG | BRF_OPT }, // 30
++
++	// Image ROM sockets UMK3 leaves empty (u114-u117, u102-u109). MK2-on-Wolf
++	// keeps its stage tables there, so without them stages draw wrong.
++	{ "mk2wolf_video_rom_u117.u117",	0x100000, 0x4d4b3217, 3 | BRF_GRA | BRF_OPT | WUNIT_GFX(0x10, 0) }, // 31
++	{ "mk2wolf_video_rom_u116.u116",	0x100000, 0x4d4b3216, 3 | BRF_GRA | BRF_OPT | WUNIT_GFX(0x10, 1) }, // 32
++	{ "mk2wolf_video_rom_u115.u115",	0x100000, 0x4d4b3215, 3 | BRF_GRA | BRF_OPT | WUNIT_GFX(0x10, 2) }, // 33
++	{ "mk2wolf_video_rom_u114.u114",	0x100000, 0x4d4b3214, 3 | BRF_GRA | BRF_OPT | WUNIT_GFX(0x10, 3) }, // 34
++
++	{ "mk2wolf_video_rom_u109.u109",	0x100000, 0x4d4b3209, 3 | BRF_GRA | BRF_OPT | WUNIT_GFX(0x18, 0) }, // 35
++	{ "mk2wolf_video_rom_u108.u108",	0x100000, 0x4d4b3208, 3 | BRF_GRA | BRF_OPT | WUNIT_GFX(0x18, 1) }, // 36
++	{ "mk2wolf_video_rom_u107.u107",	0x100000, 0x4d4b3207, 3 | BRF_GRA | BRF_OPT | WUNIT_GFX(0x18, 2) }, // 37
++	{ "mk2wolf_video_rom_u106.u106",	0x100000, 0x4d4b3206, 3 | BRF_GRA | BRF_OPT | WUNIT_GFX(0x18, 3) }, // 38
++
++	{ "mk2wolf_video_rom_u105.u105",	0x100000, 0x4d4b3205, 3 | BRF_GRA | BRF_OPT | WUNIT_GFX(0x1c, 0) }, // 39
++	{ "mk2wolf_video_rom_u104.u104",	0x100000, 0x4d4b3204, 3 | BRF_GRA | BRF_OPT | WUNIT_GFX(0x1c, 1) }, // 40
++	{ "mk2wolf_video_rom_u103.u103",	0x100000, 0x4d4b3203, 3 | BRF_GRA | BRF_OPT | WUNIT_GFX(0x1c, 2) }, // 41
++	{ "mk2wolf_video_rom_u102.u102",	0x100000, 0x4d4b3202, 3 | BRF_GRA | BRF_OPT | WUNIT_GFX(0x1c, 3) }, // 42
  };
  
  STD_ROM_PICK(umk3)
 diff --git a/src/burn/drv/midway/midwunit.cpp b/src/burn/drv/midway/midwunit.cpp
-index 2581af7..e0a11b5 100644
+index 2581af7..ee31d16 100644
 --- a/src/burn/drv/midway/midwunit.cpp
 +++ b/src/burn/drv/midway/midwunit.cpp
 @@ -41,6 +41,11 @@ static INT32 nIOShuffle[16];
@@ -102,7 +119,17 @@ index 2581af7..e0a11b5 100644
  static INT32 LoadGfxBanks()
  {
      char *pRomName;
-@@ -408,7 +443,7 @@ static void WolfDoReset()
+@@ -394,7 +429,8 @@ static INT32 LoadGfxBanks()
+ 
+             //bprintf(PRINT_NORMAL, _T("ROM %d - %X\n"), i, addr+offs);
+ 
+-            if (BurnLoadRom(DrvGfxROM + addr + offs, i, 4) != 0) {
++            // a missing optional chip (an MK2-on-Wolf socket, on retail UMK3) stays empty
++            if (BurnLoadRom(DrvGfxROM + addr + offs, i, 4) != 0 && !(pri.nType & BRF_OPT)) {
+                 return 1;
+             }
+         }
+@@ -408,7 +444,7 @@ static void WolfDoReset()
  
  	MidwaySerialPicReset();
  
@@ -111,7 +138,7 @@ index 2581af7..e0a11b5 100644
  		// UMK3 Scorpion voice bug patch
  		// kredit "tehdrewsus", March 2026
  		const INT32 patch_len = 4;
-@@ -473,6 +508,16 @@ INT32 WolfUnitInit()
+@@ -473,6 +509,16 @@ INT32 WolfUnitInit()
  	wwfmania = (strstr(BurnDrvGetTextA(DRV_NAME), "wwfmania") ? 1 : 0);
  	is_umk3 = (strstr(BurnDrvGetTextA(DRV_NAME), "umk3") ? 1 : 0);
  
@@ -128,7 +155,7 @@ index 2581af7..e0a11b5 100644
      Dcs2kInit(DCS_8K, MHz(10));
      Dcs2kMapSoundROM(DrvSoundROM, 0x1000000);
  	Dcs2kSetVolume(5.25);
-@@ -624,6 +669,7 @@ INT32 WolfUnitExit()
+@@ -624,6 +670,7 @@ INT32 WolfUnitExit()
  	wwfmania = 0;
  	is_umk3 = 0;
  	is_umk3_patchable = 0;
