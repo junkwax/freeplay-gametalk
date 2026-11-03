@@ -151,6 +151,11 @@ pub struct Config {
     /// whenever there's no measurement: relay matches and direct-IP play.
     #[serde(default = "default_true")]
     pub input_delay_auto: bool,
+    /// Local-play DIP switch choices, by full FBNeo option key
+    /// (`fbneo-dipswitch-<driver>-<Name>` -> value), so each ROM keeps its
+    /// own. Never applied online; see `dips.rs`.
+    #[serde(default)]
+    pub local_dips: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Config {

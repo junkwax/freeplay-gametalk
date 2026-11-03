@@ -10,6 +10,7 @@ mod clip;
 mod config;
 mod controllers;
 mod diag;
+mod dips;
 mod discord_webhook;
 mod doctor;
 mod drone;
@@ -1053,6 +1054,9 @@ fn shutdown_local_runtime_for_netplay(
     *audio_tail_sample = None;
 
     if let Some(c) = core {
+        // DIPs aren't in the boot savestate, so a local override would
+        // survive the reload below.
+        dips::deactivate(c);
         // Prefer reloading the pristine boot savestate over retro_reset: a soft
         // reset leaves a prior Lab/Arcade session bleeding into the match (and
         // desynced the two peers, since each started from different leftover
@@ -1384,6 +1388,15 @@ fn queue_game_audio(
             s.drops
         );
     }
+}
+
+fn screenshot_toast() -> (String, Instant) {
+    let message = match clip::save_screenshot() {
+        Ok(path) => format!("Screenshot saved: {}", path.display()),
+        Err(e) => format!("Screenshot failed: {e}"),
+    };
+    println!("[screenshot] {message}");
+    (message, Instant::now() + Duration::from_millis(2600))
 }
 
 fn finish_clip_recording(recorder: clip::ClipRecorder) -> String {
@@ -2195,6 +2208,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     controllers::load_mapping_db(&controller_subsystem);
     let mut pads: Pads = open_initial_controllers(&controller_subsystem, &joystick_subsystem);
     let mut cfg = config::load();
+    dips::set_overrides(cfg.local_dips.clone());
     // Settle the game before any screen draws: menus, matchmaking keys and
     // the leaderboard all ask `game::current()`. The core load re-derives it
     // from the ROM it actually boots, which will be this same file.
@@ -2357,6 +2371,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut rewind_test: Option<replay::RewindTest> = None;
     let mut input_history = input_history::InputHistory::new();
     let mut lab_assist_visible = true;
+    // Local-play DIP switch overlay (Ctrl+D). Emulation pauses while open.
+    let mut dip_menu: Option<dips::DipMenu> = None;
     let mut local_play_mode = LocalPlayMode::Arcade;
     let mut lab_dummy = lab::DummyController::default();
     let mut lab_select_hint_shown = false;
@@ -2693,6 +2709,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     'running: loop {
+        // Local DIPs end with local play, however play ended: whatever
+        // runs the core next (netplay, a replay) must see the defaults.
+        if state != AppState::Playing {
+            dip_menu = None;
+            if let Some(c) = &core {
+                dips::deactivate(c);
+            }
+        }
         if chat_open
             || matches!(
                 state,
@@ -2863,6 +2887,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         video_filter_toast_message(cfg.video_filter, renderer_name(&canvas)),
                         Instant::now() + Duration::from_millis(1800),
                     ));
+                }
+
+                // Screenshot: Ctrl+S, PrintScreen, or a pad's Share/Capture
+                // button. Works in every play mode, online included: it
+                // only reads the frame buffer.
+                Event::KeyDown {
+                    keycode: Some(Keycode::S),
+                    keymod,
+                    repeat: false,
+                    ..
+                } if state == AppState::Playing
+                    && !chat_open
+                    && keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) =>
+                {
+                    toast = Some(screenshot_toast());
+                }
+                Event::KeyDown {
+                    keycode: Some(Keycode::PrintScreen),
+                    repeat: false,
+                    ..
+                }
+                | Event::ControllerButtonDown {
+                    button: sdl2::controller::Button::Misc1,
+                    ..
+                } if state == AppState::Playing => {
+                    toast = Some(screenshot_toast());
+                }
+
+                Event::KeyDown {
+                    keycode: Some(Keycode::D),
+                    keymod,
+                    repeat: false,
+                    ..
+                } if state == AppState::Playing
+                    && !chat_open
+                    && keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) =>
+                {
+                    input::clear_all_inputs();
+                    if dip_menu.take().is_some() {
+                        // Closed it.
+                    } else if net_session.is_some()
+                        || match_replay_playback.is_some()
+                        || replay_takeover.is_some()
+                    {
+                        toast = Some((
+                            "DIP switches are local play only".into(),
+                            Instant::now() + Duration::from_millis(1800),
+                        ));
+                    } else if dips::entries().is_empty() {
+                        toast = Some((
+                            "This game has no DIP switches to change".into(),
+                            Instant::now() + Duration::from_millis(1800),
+                        ));
+                    } else {
+                        dip_menu = Some(dips::DipMenu::default());
+                    }
                 }
 
                 Event::KeyDown {
@@ -3942,6 +4022,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         &mut audio_queue,
                                         &audio_subsystem,
                                     )?;
+                                    if !matches!(net_mode, NetMode::P2P { .. }) {
+                                        dips::activate();
+                                    }
                                     input_history.clear();
                                     match_replay_playback = None;
                                     match_replay_recording = None;
@@ -3994,6 +4077,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                             local_handle = *player;
                                             if let Some(c) = &core {
                                                 input::clear_all_inputs();
+                                                dips::deactivate(c);
                                                 c.reset();
                                                 reset_for_netplay(
                                                     c,
@@ -4220,6 +4304,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 _ if state == AppState::Playing => match event {
+                    // The DIP overlay owns all input while it's open.
+                    ref ev if dip_menu.is_some() => {
+                        let Some(nav) = event_to_menu_nav(ev) else {
+                            continue;
+                        };
+                        let menu = dip_menu.as_mut().expect("checked above");
+                        match menu.nav(nav) {
+                            dips::MenuOutcome::Stay => {}
+                            dips::MenuOutcome::Close => {
+                                dip_menu = None;
+                                input::clear_all_inputs();
+                            }
+                            dips::MenuOutcome::Changed => {
+                                cfg.local_dips = dips::overrides();
+                                config::save(&cfg);
+                            }
+                            dips::MenuOutcome::Reset => {
+                                if let Some(c) = &core {
+                                    dips::reset_machine(c);
+                                }
+                                dip_menu = None;
+                                input::clear_all_inputs();
+                                toast = Some((
+                                    "Machine reset".into(),
+                                    Instant::now() + Duration::from_millis(1600),
+                                ));
+                            }
+                        }
+                    }
                     // ── Replay takeover ─────────────────────────────────────
                     // Exit takeover → back to the paused replay at the moment.
                     Event::KeyDown {
@@ -5768,6 +5881,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 refresh_replay_select(&mut state, Some("Replay complete".into()));
                             }
                         }
+                    } else if dip_menu.is_some() {
+                        // Paused under the DIP overlay.
                     } else {
                         input::commit_live_to_state();
                         input_history.step(input::snapshot_player(Player::P1));
@@ -6606,6 +6721,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         net_session.is_some(),
                     )
                     .map_err(|e| format!("render debug overlay: {e}"))?;
+                    canvas.set_logical_size(LOGICAL_W as u32, LOGICAL_H as u32)?;
+                }
+                if let Some(menu) = dip_menu.as_ref() {
+                    canvas.set_logical_size(0, 0)?;
+                    let (win_w, win_h) = canvas.output_size().unwrap_or((1200, 762));
+                    render::draw_dip_overlay(
+                        &mut canvas,
+                        &mut font,
+                        win_w as i32,
+                        win_h as i32,
+                        &dips::entries(),
+                        menu.cursor,
+                    )
+                    .map_err(|e| format!("dip overlay: {e}"))?;
                     canvas.set_logical_size(LOGICAL_W as u32, LOGICAL_H as u32)?;
                 }
                 if let Some(toast) = toast_payload(&toast) {

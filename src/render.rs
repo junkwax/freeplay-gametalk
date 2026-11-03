@@ -1162,6 +1162,92 @@ pub fn draw_net_stats_overlay(
     Ok(())
 }
 
+/// Local-play DIP switch overlay (`dips::DipMenu`): one row per DIP, then
+/// the action rows. Values that differ from the driver default are gold.
+pub fn draw_dip_overlay(
+    canvas: &mut sdl2::render::Canvas<sdl2::video::Window>,
+    font: &mut Font,
+    window_w: i32,
+    window_h: i32,
+    entries: &[(crate::dips::DipDef, String)],
+    cursor: usize,
+) -> Result<(), String> {
+    let scale = 1;
+    let pad = 14;
+    let line_h = 22;
+    let box_w = (window_w - 48).min(560);
+    let max_rows = ((window_h - 140) / line_h).max(4) as usize;
+    let total = entries.len() + crate::dips::ACTION_ROWS.len();
+    let visible = total.min(max_rows);
+    // Keep the cursor on screen, scrolling only when it would leave.
+    let first = cursor.saturating_sub(visible - 1).min(total - visible);
+    let box_h = pad * 2 + 30 + line_h * visible as i32 + 26;
+    let x = (window_w - box_w) / 2;
+    let y = (window_h - box_h) / 2;
+
+    canvas.set_draw_color(Color::RGBA(8, 10, 18, 230));
+    canvas.fill_rect(Rect::new(x, y, box_w as u32, box_h as u32))?;
+    canvas.set_draw_color(Color::RGBA(95, 130, 210, 190));
+    canvas.draw_rect(Rect::new(x, y, box_w as u32, box_h as u32))?;
+    font.draw_overlay(
+        canvas,
+        "DIP SWITCHES",
+        x + pad,
+        y + pad,
+        scale,
+        Color::RGBA(255, 210, 90, 245),
+    )?;
+
+    let value_w = box_w / 2 - pad;
+    let mut row_y = y + pad + 30;
+    for row in first..first + visible {
+        let selected = row == cursor;
+        if selected {
+            canvas.set_draw_color(Color::RGBA(95, 130, 210, 70));
+            canvas.fill_rect(Rect::new(
+                x + 4,
+                row_y - 2,
+                (box_w - 8) as u32,
+                line_h as u32,
+            ))?;
+        }
+        let white = Color::RGBA(226, 234, 252, if selected { 255 } else { 200 });
+        if let Some((def, cur)) = entries.get(row) {
+            let label = fit_text_exact(font, &def.label, scale, box_w - value_w - pad * 3);
+            font.draw(canvas, &label, x + pad, row_y, scale, white)?;
+            let shown = if selected {
+                format!("< {cur} >")
+            } else {
+                cur.clone()
+            };
+            let shown = fit_text_exact(font, &shown, scale, value_w);
+            let w = font.text_width_exact(&shown, scale);
+            let color = if *cur != def.default {
+                Color::RGBA(255, 210, 90, 245)
+            } else {
+                white
+            };
+            font.draw(canvas, &shown, x + box_w - pad - w, row_y, scale, color)?;
+        } else {
+            let action = crate::dips::ACTION_ROWS[row - entries.len()];
+            font.draw(canvas, action, x + pad, row_y, scale, white)?;
+        }
+        row_y += line_h;
+    }
+
+    let hint = "LEFT/RIGHT CHANGE  ·  ESC CLOSE  ·  SOME NEED A RESET";
+    let hint = fit_text_exact(font, hint, scale, box_w - pad * 2);
+    font.draw(
+        canvas,
+        &hint,
+        x + pad,
+        y + box_h - pad - 14,
+        scale,
+        Color::RGBA(150, 160, 185, 220),
+    )?;
+    Ok(())
+}
+
 pub fn draw_render_debug_overlay(
     canvas: &mut sdl2::render::Canvas<sdl2::video::Window>,
     font: &mut Font,
@@ -2085,13 +2171,19 @@ pub const LOBBY_THUMB_H: u32 = 122;
 /// Reads the shared frame under its lock, so it is safe from any thread.
 /// Hand the returned bytes to a background thread for compression/upload.
 pub fn capture_frame_thumbnail() -> Option<Vec<u8>> {
+    capture_frame_rgba(Some((LOBBY_THUMB_W, LOBBY_THUMB_H))).map(|(rgba, _, _)| rgba)
+}
+
+/// The current emulator frame as opaque RGBA, nearest-neighbor resized to
+/// `size`, or at the core's own resolution when `size` is `None`.
+pub fn capture_frame_rgba(size: Option<(u32, u32)>) -> Option<(Vec<u8>, u32, u32)> {
     retro::with_frame(|frame| {
         let (fw, fh, pitch, fmt) = (frame.width, frame.height, frame.pitch, frame.pixel_format);
         if fw == 0 || fh == 0 || frame.buf.is_empty() {
             return None;
         }
         let src: &[u8] = &frame.buf;
-        let (tw, th) = (LOBBY_THUMB_W, LOBBY_THUMB_H);
+        let (tw, th) = size.unwrap_or((fw, fh));
         let mut out = vec![0u8; (tw * th * 4) as usize];
         for ty in 0..th {
             let sy = (ty * fh / th).min(fh - 1) as usize;
@@ -2133,7 +2225,7 @@ pub fn capture_frame_thumbnail() -> Option<Vec<u8>> {
                 out[o + 3] = 255;
             }
         }
-        Some(out)
+        Some((out, tw, th))
     })
 }
 

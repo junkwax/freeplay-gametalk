@@ -27,6 +27,8 @@ pub const RETRO_ENVIRONMENT_GET_LIBRETRO_PATH: u32 = 19;
 pub const RETRO_ENVIRONMENT_GET_CONTENT_DIRECTORY: u32 = 30;
 pub const RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: u32 = 31;
 pub const RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION: u32 = 52;
+pub const RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: u32 = 17;
+pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS: u32 = 53;
 pub const RETRO_ENVIRONMENT_EXPERIMENTAL: u32 = 0x10000;
 /// Core asks each frame whether it should bother producing video/audio.
 /// Answering this is how the frontend makes rollback resim frames cheap:
@@ -297,6 +299,63 @@ struct RetroVariable {
     value: *const c_char,
 }
 
+const RETRO_NUM_CORE_OPTION_VALUES_MAX: usize = 128;
+
+#[repr(C)]
+struct RetroCoreOptionValue {
+    value: *const c_char,
+    label: *const c_char,
+}
+
+/// v1 option definition (we report options version 1, so FBNeo sends
+/// these). The array ends at a NULL key.
+#[repr(C)]
+struct RetroCoreOptionDefinition {
+    key: *const c_char,
+    desc: *const c_char,
+    info: *const c_char,
+    values: [RetroCoreOptionValue; RETRO_NUM_CORE_OPTION_VALUES_MAX],
+    default_value: *const c_char,
+}
+
+unsafe fn c_str_opt(p: *const c_char) -> Option<String> {
+    if p.is_null() {
+        None
+    } else {
+        Some(std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned())
+    }
+}
+
+/// Collect the DIP switch options out of a `SET_CORE_OPTIONS` array.
+unsafe fn read_dip_defs(mut ptr: *const RetroCoreOptionDefinition) -> Vec<crate::dips::DipDef> {
+    let mut defs = Vec::new();
+    while !ptr.is_null() {
+        let def = &*ptr;
+        let Some(key) = c_str_opt(def.key) else { break };
+        ptr = ptr.add(1);
+        if !key.starts_with("fbneo-dipswitch-") {
+            continue;
+        }
+        let values: Vec<String> = def
+            .values
+            .iter()
+            .map_while(|v| c_str_opt(v.value))
+            .collect();
+        let Some(default) = c_str_opt(def.default_value).or_else(|| values.first().cloned()) else {
+            continue;
+        };
+        let desc = c_str_opt(def.desc).unwrap_or_else(|| key.clone());
+        let label = desc.trim_start_matches("[Dipswitch]").trim().to_string();
+        defs.push(crate::dips::DipDef {
+            key,
+            label,
+            values,
+            default,
+        });
+    }
+    defs
+}
+
 #[repr(C)]
 struct RetroMessage {
     msg: *const c_char,
@@ -360,7 +419,10 @@ fn isolated_save_directory(fallback: &Path) -> PathBuf {
         Err(e) => {
             // Still keep the core out of the install folder's fbneo/: a
             // subfolder nothing else writes to is the next best thing.
-            println!("[retro] WARNING: temp save dir {} failed ({e}); using fallback", dir.display());
+            println!(
+                "[retro] WARNING: temp save dir {} failed ({e}); using fallback",
+                dir.display()
+            );
             let alt = fallback.join("core-save-volatile");
             let _ = std::fs::remove_dir_all(&alt);
             let _ = std::fs::create_dir_all(&alt);
@@ -462,7 +524,17 @@ extern "C" fn environment_cb(cmd: u32, data: *mut c_void) -> bool {
                             var.value = b"enabled\0".as_ptr() as *const c_char;
                             return true;
                         }
-                        if let Some(value) = crate::game::core_option(key_str) {
+                        // The game profile's pinned DIPs win over a
+                        // player's local ones, which only answer in local
+                        // play (see dips.rs).
+                        let answer = match crate::game::core_option(key_str) {
+                            Some(v) => Some(v.to_string()),
+                            None if key_str.starts_with("fbneo-dipswitch-") => {
+                                crate::dips::answer(key_str)
+                            }
+                            None => None,
+                        };
+                        if let Some(value) = answer {
                             // Interned per value: the core may keep the
                             // pointer, so it has to outlive this call.
                             static VALUES: Mutex<Vec<CString>> = Mutex::new(Vec::new());
@@ -473,7 +545,8 @@ extern "C" fn environment_cb(cmd: u32, data: *mut c_void) -> bool {
                             {
                                 Some(i) => i,
                                 None => {
-                                    values.push(CString::new(value).expect("no NUL in option"));
+                                    let c = CString::new(value.as_str()).unwrap_or_default();
+                                    values.push(c);
                                     values.len() - 1
                                 }
                             };
@@ -484,6 +557,19 @@ extern "C" fn environment_cb(cmd: u32, data: *mut c_void) -> bool {
                     }
                 }
                 false
+            }
+            RETRO_ENVIRONMENT_SET_CORE_OPTIONS => {
+                if !data.is_null() {
+                    let defs = read_dip_defs(data as *const RetroCoreOptionDefinition);
+                    crate::dips::register_defs(defs);
+                }
+                true
+            }
+            RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => {
+                if !data.is_null() {
+                    *(data as *mut bool) = crate::dips::take_update();
+                }
+                true
             }
             RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS => {
                 // FBNeo sends an array of descriptors terminated by { description = NULL }.

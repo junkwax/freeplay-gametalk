@@ -12,6 +12,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const CLIP_DIR: &str = "clips";
+const SCREENSHOT_DIR: &str = "screenshots";
 const CLIP_FPS: u32 = 55;
 const MAX_SECONDS: u32 = 20;
 
@@ -268,6 +269,24 @@ fn write_wav(path: &PathBuf, sample_rate: u32, samples: &[i16]) -> Result<(), St
             .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Save the current game frame, at the core's own resolution, as
+/// `screenshots/<game>_<unix ms>.png`. Milliseconds so a burst of presses
+/// never overwrites a shot.
+pub fn save_screenshot() -> Result<PathBuf, String> {
+    let (rgba, w, h) =
+        crate::render::capture_frame_rgba(None).ok_or("no game frame to capture yet")?;
+    let png = crate::png::encode_rgba(&rgba, w, h).map_err(|e| format!("encode: {e}"))?;
+    let root = PathBuf::from(SCREENSHOT_DIR);
+    fs::create_dir_all(&root).map_err(|e| format!("create {}: {e}", root.display()))?;
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = root.join(format!("{}_{ms}.png", crate::game::current().key));
+    fs::write(&path, png).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(path)
 }
 
 fn timestamp() -> u64 {

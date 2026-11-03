@@ -123,3 +123,49 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
         c
     }
 }
+
+/// Encode 8-bit RGBA as a PNG (color type 6, filter 0 on every row).
+pub fn encode_rgba(rgba: &[u8], width: u32, height: u32) -> std::io::Result<Vec<u8>> {
+    use flate2::write::ZlibEncoder;
+    use std::io::Write;
+
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let mut crc = flate2::Crc::new();
+        crc.update(&out[start..]);
+        out.extend_from_slice(&crc.sum().to_be_bytes());
+    }
+
+    let stride = width as usize * 4;
+    let mut z = ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    for row in rgba.chunks_exact(stride).take(height as usize) {
+        z.write_all(&[0])?;
+        z.write_all(row)?;
+    }
+    let idat = z.finish()?;
+
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut out, b"IHDR", &ihdr);
+    chunk(&mut out, b"IDAT", &idat);
+    chunk(&mut out, b"IEND", &[]);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod encode_tests {
+    #[test]
+    fn encode_round_trips_through_decode() {
+        let (w, h) = (5u32, 3u32);
+        let rgba: Vec<u8> = (0..w * h * 4).map(|i| (i * 7) as u8).collect();
+        let png = super::encode_rgba(&rgba, w, h).unwrap();
+        assert_eq!(super::decode_png(&png), Some((rgba, w, h)));
+    }
+}
