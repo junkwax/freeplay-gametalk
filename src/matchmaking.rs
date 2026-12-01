@@ -1256,7 +1256,7 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 /// official revision, just the file it was actually given.
 pub(crate) fn rom_fnv_hash() -> String {
     match crate::rom::read_rom_zip() {
-        Some(bytes) => fnv_of(&bytes),
+        Some(bytes) => format!("{:08x}", (crate::rom::content_fingerprint(&bytes) >> 32) as u32),
         None => "0".to_string(),
     }
 }

@@ -72,7 +72,9 @@ pub const MK2: Profile = Profile {
     watermark: "II",
     short: "MK2",
     actions: &Action::MK2,
-    rom_names: &["mk2.zip", "umk3.zip"],
+    // `mk2rev4` is FBNeo's name for the rev 4.0 release; it goes first so a
+    // stock rev L3.1 `mk2.zip` next to it doesn't win.
+    rom_names: &["mk2rev4.zip", "mk2.zip", "umk3.zip"],
     fuzzy_names: true,
     second_player_port: 1,
     dip_options: &[],

@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.11.0 - 2026-12-01
+
+**0.11.0 does not match 0.10.x players.** Matchmaking now identifies a ROM
+by the chips inside the zip rather than the zip file itself (see below), so
+the key every MK2 player sends has changed. Update both sides. Ghosts
+uploaded by 0.10.x are filed under the old key and won't show in 0.11.0's
+list.
+
+### Added
+
+- **MK2 rev 4.0 as FBNeo's `mk2rev4.zip`.** FBNeo now lists the rev 4.0
+  release as its own set, `mk2rev4`, "Mortal Kombat II (rev 4.0)". Put it in
+  `roms\` as `mk2rev4.zip` and it boots. It is picked ahead of `mk2.zip`, so
+  a stock rev L3.1 `mk2.zip` next to it no longer wins, and the LB/RB
+  switcher offers both. Before this, the client always booted `mk2.zip`, and
+  the bundled core didn't know the `mk2rev4` set at all.
+- **Local-play DIP switches.** Ctrl+D in a local game opens the cabinet's
+  operator settings (blood, difficulty, attract sound...). Choices are kept
+  per ROM and never apply online.
+- **Screenshots.** Ctrl+S or Print Screen saves the game screen to
+  `screenshots\`.
+
+### Changed
+
+- The ROM hash used for matchmaking, netplay checks and ghosts is taken from
+  each chip's socket, CRC and size, not from the zip's bytes. The same chips
+  zipped differently (FBNeo's `mk2rev4.zip` with `mk2rev4.uj12` names, or the
+  same set as `mk2.zip` with `l3.1_...uj12` names, or a recompressed copy)
+  now hash alike and pair online. Both rev 4.0 zips boot to the same state.
+- The "FBNeo rejected the romset" error no longer says the client needs rev
+  L3.1.
+
 ## 0.10.2 - 2026-11-02
 
 **0.10.2 does not match 0.10.0 players.** The emulator core changed how it

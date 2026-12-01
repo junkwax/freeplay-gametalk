@@ -4,8 +4,9 @@ use crate::game::{self, GameId, Profile};
 use std::sync::Mutex;
 
 // ROM names live on each game's profile (`game::Profile::rom_names`). For
-// MK2: `mk2` is the T-unit build, and `umk3` is the same game rebuilt for the
-// Wolf unit, which ships inside a UMK3 donor set (mk2-main `makewolf.py`).
+// MK2: `mk2rev4` is FBNeo's own set for the rev 4.0 release, `mk2` is the
+// T-unit build under the parent's name, and `umk3` is the same game rebuilt
+// for the Wolf unit, which ships inside a UMK3 donor set (mk2-main `makewolf.py`).
 
 /// The game to look for first (config.toml `game`). The others are still
 /// found if it isn't installed, so a player who only has NBA Jam boots NBA
@@ -245,6 +246,70 @@ pub fn read_rom_zip() -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
+/// FNV-1a 64 of what the zip holds, not how it was zipped: each chip's
+/// socket (the file extension, "uj12"), CRC32 and size from the central
+/// directory, in socket order. So FBNeo's `mk2rev4.zip` (`mk2rev4.uj12`)
+/// and the same chips as `mk2.zip` (`l3.1_..._uj12.uj12`), or one set
+/// recompressed, hash alike, while any changed chip still changes it.
+/// Falls back to the raw bytes for anything that isn't a readable zip.
+pub fn content_fingerprint(zip: &[u8]) -> u64 {
+    let mut chips = zip_chips(zip).unwrap_or_default();
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut eat = |bytes: &[u8]| {
+        for b in bytes {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    if chips.is_empty() {
+        eat(zip);
+    } else {
+        chips.sort();
+        for (socket, crc, size) in &chips {
+            eat(socket.as_bytes());
+            eat(&[0]);
+            eat(&crc.to_le_bytes());
+            eat(&size.to_le_bytes());
+        }
+    }
+    h
+}
+
+/// (socket, crc32, uncompressed size) for every file in a zip's central
+/// directory. None if the directory can't be read.
+fn zip_chips(zip: &[u8]) -> Option<Vec<(String, u32, u32)>> {
+    let u16_at = |i: usize| -> Option<usize> {
+        Some(usize::from(u16::from_le_bytes([*zip.get(i)?, *zip.get(i + 1)?])))
+    };
+    let u32_at = |i: usize| -> Option<u32> {
+        let b = zip.get(i..i + 4)?;
+        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let eocd = (0..zip.len().saturating_sub(21))
+        .rev()
+        .find(|&i| zip[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])?;
+    let entries = u16_at(eocd + 10)?;
+    let mut p = u32_at(eocd + 16)? as usize;
+    let mut out = Vec::with_capacity(entries);
+    for _ in 0..entries {
+        if zip.get(p..p + 4)? != [0x50, 0x4b, 0x01, 0x02] {
+            return None;
+        }
+        let crc = u32_at(p + 16)?;
+        let size = u32_at(p + 24)?;
+        let nlen = u16_at(p + 28)?;
+        let name = String::from_utf8_lossy(zip.get(p + 46..p + 46 + nlen)?).to_ascii_lowercase();
+        p += 46 + nlen + u16_at(p + 30)? + u16_at(p + 32)?;
+        if name.ends_with('/') {
+            continue;
+        }
+        let file = name.rsplit('/').next().unwrap_or(&name);
+        let socket = file.rsplit_once('.').map_or(file, |(_, ext)| ext);
+        out.push((socket.to_string(), crc, size));
+    }
+    Some(out)
+}
+
 fn rom_candidates(game: &Profile) -> Vec<PathBuf> {
     game.rom_names
         .iter()
@@ -326,6 +391,56 @@ mod tests {
             roms_from(&["nbajam.zip", "umk3.zip", "mk2.zip"], None),
             ["mk2.zip", "umk3.zip", "nbajam.zip"]
         );
+    }
+
+    #[test]
+    fn fbneo_rev4_name_beats_a_stock_mk2_zip() {
+        assert_eq!(
+            roms_from(&["mk2.zip", "mk2rev4.zip"], None),
+            ["mk2rev4.zip", "mk2.zip"]
+        );
+    }
+
+    /// A zip that is only a central directory: all `content_fingerprint` reads.
+    fn fake_zip(files: &[(&str, u32, u32)]) -> Vec<u8> {
+        let mut cd = Vec::new();
+        for (name, crc, size) in files {
+            cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+            cd.extend_from_slice(&[0; 12]);
+            cd.extend_from_slice(&crc.to_le_bytes());
+            cd.extend_from_slice(&size.to_le_bytes()); // compressed
+            cd.extend_from_slice(&size.to_le_bytes());
+            cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&[0; 16]);
+            cd.extend_from_slice(name.as_bytes());
+        }
+        let mut z = cd.clone();
+        z.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+        z.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(cd.len() as u32).to_le_bytes());
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(&[0, 0]);
+        z
+    }
+
+    #[test]
+    fn fingerprint_follows_chips_not_file_names_or_order() {
+        let fbneo = fake_zip(&[
+            ("mk2rev4.uj12", 0xfd23dd93, 0x80000),
+            ("mk2rev4.ug12", 0xd40d34fd, 0x80000),
+        ]);
+        let ours = fake_zip(&[
+            ("l3.1_mortal_kombat_ii_game_rom_ug12.ug12", 0xd40d34fd, 0x80000),
+            ("l3.1_mortal_kombat_ii_game_rom_uj12.uj12", 0xfd23dd93, 0x80000),
+        ]);
+        let stock = fake_zip(&[
+            ("l3.1_mortal_kombat_ii_game_rom_uj12.uj12", 0xcf100a75, 0x80000),
+            ("l3.1_mortal_kombat_ii_game_rom_ug12.ug12", 0x582c7dfd, 0x80000),
+        ]);
+        assert_eq!(content_fingerprint(&fbneo), content_fingerprint(&ours));
+        assert_ne!(content_fingerprint(&fbneo), content_fingerprint(&stock));
+        assert_ne!(content_fingerprint(b"not a zip"), content_fingerprint(&fbneo));
     }
 
     #[test]
