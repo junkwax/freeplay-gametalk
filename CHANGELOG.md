@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.11.1 - 2026-12-04
+
+**0.11.1 does not match 0.11.0 players.** Update both sides. From now on
+the matchmaking server turns away clients older than the latest release
+and points them to the download page.
+
+### Added
+
+- **Update prompt.** If the matchmaking server says this build is out of
+  date, the client shows an "Update required" card instead of a connection
+  failure, with a button that opens the download page.
+- **Why you aren't being matched.** While searching, the radar now says
+  when someone is waiting but can't be paired with you: a different ROM
+  (your ROM's hash is shown so you can compare), a different Freeplay
+  version, or a different emulator core. Both players need the same ROM.
+
+### Fixed
+
+- Two players with identical installs could queue side by side and never
+  be paired if one had played a local game first and the other went
+  straight to Online. The emulator core's version is now read up front.
+
 ## 0.11.0 - 2026-12-01
 
 **0.11.0 does not match 0.10.x players.** Matchmaking now identifies a ROM
