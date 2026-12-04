@@ -764,12 +764,67 @@ static CORE_VERSION: OnceLock<String> = OnceLock::new();
 
 /// Short sync-compatibility tag for the loaded core: the `GIT<hash>` token
 /// from the core's version string if present, otherwise the whole version
-/// string with spaces collapsed, otherwise "unknown" (no core loaded yet).
+/// string with spaces collapsed, otherwise "unknown" (no core found).
+///
+/// Must not depend on whether a game has been played yet: it goes into the
+/// matchmaking key, and a player who queued straight from the menu used to
+/// send "unknown" while one who had played Arcade first sent the commit, so
+/// two identical installs never paired. When no core is loaded, the version
+/// is read from the core library without initializing it.
 pub fn core_compat_tag() -> String {
+    if CORE_VERSION.get().is_none() {
+        if let Some(path) = crate::render::fbneo_core_path() {
+            probe_core_version(&path);
+        }
+    }
     match CORE_VERSION.get() {
         Some(v) => parse_compat_tag(v),
         None => "unknown".to_string(),
     }
+}
+
+/// `retro_get_system_info` is one of the calls libretro allows before
+/// `retro_init`, and it touches no core state.
+fn probe_core_version(dll_path: &str) {
+    match load_core_library(dll_path) {
+        Ok(lib) => {
+            if let Some((name, ver)) = unsafe { read_system_info(&lib) } {
+                crate::dlog!("retro", "probed core name={name} version={ver}");
+                let _ = CORE_VERSION.set(ver);
+            }
+            // Keep the module mapped: `load` will map it again shortly, and
+            // unloading would run FBNeo's teardown for nothing (or under a
+            // `load` racing on another thread, which only refcounting saves).
+            std::mem::forget(lib);
+        }
+        Err(e) => crate::dlog!("retro", "core version probe failed for {dll_path}: {e}"),
+    }
+}
+
+/// (library_name, library_version) from the core, if it reports a version.
+unsafe fn read_system_info(lib: &Library) -> Option<(String, String)> {
+    let get_system_info = lib
+        .get::<Symbol<unsafe extern "C" fn(*mut RetroSystemInfo)>>(b"retro_get_system_info\0")
+        .ok()?;
+    let mut info = RetroSystemInfo {
+        library_name: ptr::null(),
+        library_version: ptr::null(),
+        valid_extensions: ptr::null(),
+        need_fullpath: false,
+        block_extract: false,
+    };
+    get_system_info(&mut info);
+    if info.library_version.is_null() {
+        return None;
+    }
+    let text = |p: *const c_char| {
+        if p.is_null() {
+            String::new()
+        } else {
+            std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+        }
+    };
+    Some((text(info.library_name), text(info.library_version)))
 }
 
 fn parse_compat_tag(version: &str) -> String {
@@ -787,6 +842,18 @@ mod compat_tag_tests {
     #[test]
     fn extracts_git_ref_from_fbneo_version_string() {
         assert_eq!(parse_compat_tag("v1.0.0.03 260705 GITcf53523"), "cf53523");
+    }
+
+    /// The tag must be known before any game has run (see `core_compat_tag`).
+    /// Skips where no core is installed (fresh checkouts, CI test jobs).
+    #[test]
+    fn tag_is_known_without_loading_a_game() {
+        if crate::render::fbneo_core_path().is_none() {
+            return;
+        }
+        let tag = super::core_compat_tag();
+        assert_ne!(tag, "unknown");
+        assert_eq!(tag, super::core_compat_tag(), "tag must be stable");
     }
 
     #[test]
@@ -852,34 +919,10 @@ pub unsafe fn load(dll_path: &str, rom_path: &str) -> Result<Core, Box<dyn std::
     let lib = load_core_library(dll_path)?;
     crate::dlog!("retro", "Library::new ok");
 
-    if let Ok(get_system_info) =
-        lib.get::<Symbol<unsafe extern "C" fn(*mut RetroSystemInfo)>>(b"retro_get_system_info\0")
-    {
-        crate::dlog!("retro", "about to call retro_get_system_info");
-        let mut info = RetroSystemInfo {
-            library_name: ptr::null(),
-            library_version: ptr::null(),
-            valid_extensions: ptr::null(),
-            need_fullpath: false,
-            block_extract: false,
-        };
-        get_system_info(&mut info);
-        crate::dlog!("retro", "retro_get_system_info returned");
-        if !info.library_version.is_null() {
-            let ver = std::ffi::CStr::from_ptr(info.library_version)
-                .to_string_lossy()
-                .into_owned();
-            let name = if info.library_name.is_null() {
-                String::new()
-            } else {
-                std::ffi::CStr::from_ptr(info.library_name)
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            println!("Core: {name} {ver}");
-            crate::dlog!("retro", "core system_info name={name} version={ver}");
-            let _ = CORE_VERSION.set(ver);
-        }
+    if let Some((name, ver)) = read_system_info(&lib) {
+        println!("Core: {name} {ver}");
+        crate::dlog!("retro", "core system_info name={name} version={ver}");
+        let _ = CORE_VERSION.set(ver);
     }
 
     let retro_set_environment: Symbol<

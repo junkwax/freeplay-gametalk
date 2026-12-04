@@ -430,7 +430,22 @@ fn is_matchmaking_screen(state: &AppState) -> bool {
 /// so the appended line is a real fact, not reassurance theater.
 fn connection_failed_state(mut lines: Vec<String>) -> AppState {
     lines.push("OK Incident report submitted automatically".into());
-    AppState::FpUi(fp_ui::FpScreen::ConnectionFailed { lines })
+    AppState::FpUi(fp_ui::FpScreen::ConnectionFailed {
+        lines,
+        update_required: false,
+    })
+}
+
+/// The signaling server refused this build as outdated. Not a netplay
+/// failure, so no incident report: just the way to the new release.
+fn update_required_state(err: &str) -> AppState {
+    AppState::FpUi(fp_ui::FpScreen::ConnectionFailed {
+        lines: vec![
+            format!("WARN {}", matchmaking::update_required_message(err)),
+            format!("OK {}", matchmaking::RELEASES_URL),
+        ],
+        update_required: true,
+    })
 }
 
 /// A legacy `TextEdit` capture that was opened *from* an fp_ui screen —
@@ -3196,6 +3211,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(nav) = fp_ui::event_to_fp_nav(&event) {
                             match fp_ui::nav(screen, nav, rom_present.check()) {
                                 fp_ui::FpResult::Stay => {}
+                                fp_ui::FpResult::OpenUpdatePage => {
+                                    if let Err(e) = open::that(matchmaking::RELEASES_URL) {
+                                        println!("[mm] couldn't open the download page: {e}");
+                                    }
+                                }
                                 fp_ui::FpResult::ActivateMainItem(cursor) => {
                                     state = AppState::Menu(MenuScreen::Main { cursor });
                                 }
@@ -7057,6 +7077,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 break;
                             }
 
+                            Ok(matchmaking::Update::Error(e))
+                                if matchmaking::is_update_required(&e) =>
+                            {
+                                println!("[mm] {e}");
+                                mm_rx = None;
+                                net_transport_path = None;
+                                relay_chat = None;
+                                state = update_required_state(&e);
+                                break;
+                            }
+
                             Ok(matchmaking::Update::Error(e)) => {
                                 println!("[mm] matchmaking error: {e}");
                                 // Auto-incident on the "match never happened"
@@ -7532,6 +7563,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 *view = Some(v);
                                 *status = String::new();
                             }
+                            lobby_view_rx = None;
+                        }
+                        Ok(matchmaking::LobbyViewUpdate::Error(e))
+                            if matchmaking::is_update_required(&e) =>
+                        {
+                            state = update_required_state(&e);
                             lobby_view_rx = None;
                         }
                         Ok(matchmaking::LobbyViewUpdate::Error(e)) => {

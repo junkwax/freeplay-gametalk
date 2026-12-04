@@ -221,6 +221,33 @@ pub enum MatchTransport {
 // Derived from the git tag via build.rs (see version::VERSION) so the
 // matchmaking compatibility key matches the version users actually see.
 const APP_VERSION: &str = crate::version::VERSION;
+
+/// Where an outdated client is sent. A constant, not the server's
+/// `download_url`: the app opens it in a browser, and that target should
+/// not be something the network can choose.
+pub const RELEASES_URL: &str = "https://github.com/junkwax/freeplay-gametalk/releases/latest";
+
+/// Leads every error string produced by the signaling server's version gate
+/// (HTTP 426), so main.rs can show the update prompt instead of a netplay
+/// failure report. Error plumbing here is all `String`, hence a tag.
+const UPDATE_REQUIRED_TAG: &str = "UPDATE REQUIRED: ";
+
+pub fn is_update_required(err: &str) -> bool {
+    err.starts_with(UPDATE_REQUIRED_TAG)
+}
+
+/// The human-readable part of an `is_update_required` error.
+pub fn update_required_message(err: &str) -> &str {
+    err.strip_prefix(UPDATE_REQUIRED_TAG).unwrap_or(err)
+}
+
+fn update_required_error(response: &str) -> String {
+    let need = json_str(response, "latest_version")
+        .map(|v| format!("Freeplay v{v}"))
+        .unwrap_or_else(|| "the latest Freeplay".to_string());
+    format!("{UPDATE_REQUIRED_TAG}Online play needs {need}. You have v{APP_VERSION}.")
+}
+
 const GAME_PORT: u16 = 7000;
 const PUNCH_PAYLOAD: &[u8] = b"MK2PUNCH";
 const RTT_PING_MAGIC: &[u8; 4] = b"FPRP";
@@ -1703,6 +1730,9 @@ fn send_recv_https(stream: Box<dyn ReadWrite>, req: &str) -> Result<String, Stri
     if status == 401 || status == 403 {
         return Err(format!("401 Unauthorized: {response}"));
     }
+    if status == 426 {
+        return Err(update_required_error(&response));
+    }
     Ok(response)
 }
 
@@ -1886,7 +1916,15 @@ fn poll_status(token: &str, session_id: &str, tx: &Sender<Update>) -> Result<Mat
             }
             "cancelled" => return Err("Match cancelled by server".to_string()),
             _ => {
-                send(tx, Update::Status("Waiting for opponent...".into()))?;
+                // A server notice (why waiting players can't pair with us)
+                // rides on a second line; see `fp_ui::matchmaking::split_status`.
+                let status = match json_str(&resp, "notice") {
+                    Some(notice) if !notice.is_empty() => {
+                        format!("Waiting for opponent...\n{notice}")
+                    }
+                    _ => "Waiting for opponent...".to_string(),
+                };
+                send(tx, Update::Status(status))?;
                 std::thread::sleep(Duration::from_millis(1500));
             }
         }
@@ -3609,6 +3647,7 @@ mod tests {
         match_result_body, parse_live_matches, parse_lobbies, parse_lobby_snapshot,
         parse_spectate_state, read_chunked_body, sha256_hex, LobbyMatchFormat,
     };
+    use super::{is_update_required, update_required_error, update_required_message};
 
     #[test]
     fn rtt_exchange_measures_both_ways_over_loopback() {
@@ -3628,6 +3667,17 @@ mod tests {
     fn median_picks_middle_sample() {
         assert_eq!(super::median_ms(&[]), None);
         assert_eq!(super::median_ms(&[40, 10, 200, 20, 30]), Some(30));
+    }
+
+    #[test]
+    fn version_gate_refusal_becomes_an_update_prompt() {
+        let body = r#"{"error":"Update required: ...","upgrade_required":true,"latest_version":"0.12.0","download_url":"https://example.com"}"#;
+        let e = update_required_error(body);
+        assert!(is_update_required(&e));
+        assert!(update_required_message(&e).contains("v0.12.0"));
+        assert!(!is_update_required("FAIL Hole punch timed out"));
+        // A refusal without a parseable body still reads as an update prompt.
+        assert!(is_update_required(&update_required_error("")));
     }
 
     #[test]

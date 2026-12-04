@@ -100,6 +100,7 @@ pub fn draw(
         scale.len(4.0).round() as i32,
     )?;
 
+    let (status, notice) = split_status(status);
     let line = format!("{status}{}", dots());
     let status_px = scale.font_px(28.0);
     let (lw, _) = fonts.text_size(FpFont::SairaCondensedBold, status_px, &line);
@@ -121,6 +122,8 @@ pub fn draw(
     } else {
         "Using your confirmed player name for online play"
     };
+    let hint = notice.unwrap_or(hint);
+    let hint_color = if notice.is_some() { theme::ACCENT } else { theme::DIM };
     let hint_px = scale.font_px(15.0);
     let (hw, _) = fonts.text_size(FpFont::SairaMedium, hint_px, hint);
     let (hx, hy) = scale.point(cx - (hw as f32 / scale.s) / 2.0, status_y + 40.0);
@@ -131,7 +134,7 @@ pub fn draw(
         hint,
         hx,
         hy,
-        theme::DIM,
+        hint_color,
     )?;
 
     chrome::draw_footer(
@@ -142,6 +145,17 @@ pub fn draw(
         FooterRight::Text("F11 NETWORK STATS"),
     )?;
     Ok(())
+}
+
+/// A matchmaking status is a heading, optionally followed by a server notice
+/// on a second line (e.g. "1 player waiting with a different ROM"). The
+/// notice takes the place of the screen's grey sub-line.
+pub(super) fn split_status(status: &str) -> (&str, Option<&str>) {
+    match status.split_once('\n') {
+        Some((head, notice)) if !notice.trim().is_empty() => (head, Some(notice.trim())),
+        Some((head, _)) => (head, None),
+        None => (status, None),
+    }
 }
 
 /// The radar rings + sweep alone, with no center badge — shared by this

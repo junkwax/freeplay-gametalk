@@ -284,6 +284,9 @@ pub enum FpScreen {
     /// builds for the legacy screen — see `connection_failed.rs`.
     ConnectionFailed {
         lines: Vec<String>,
+        /// The server's version gate turned us away: the card becomes an
+        /// update prompt whose button opens the download page.
+        update_required: bool,
     },
     /// Discord OAuth waiting screen — reached from Settings→Account's
     /// Connect row (`FpResult::ToggleDiscordConnect`). `status` is updated
@@ -381,6 +384,8 @@ impl FpScreen {
 /// screen in place.
 pub enum FpResult {
     Stay,
+    /// Confirm on the update-required card: open `matchmaking::RELEASES_URL`.
+    OpenUpdatePage,
     /// Confirm on a Main Menu row (any but Online/Settings/Quit, which this
     /// module handles itself). `cursor` is the same index space as
     /// `menu::MAIN_ITEMS` — the caller sets
@@ -1248,7 +1253,13 @@ fn nav_inner(screen: &mut FpScreen, input: FpNav, rom_present: bool) -> FpResult
         // event before it ever reaches this dispatch. `DiscordConnect` cancels through
         // the same guard.
         FpScreen::Matchmaking { .. } | FpScreen::DiscordConnect { .. } => FpResult::Stay,
-        FpScreen::ConnectionFailed { .. } => match input {
+        FpScreen::ConnectionFailed {
+            update_required, ..
+        } => match input {
+            FpNav::Confirm if *update_required => {
+                *screen = FpScreen::main();
+                FpResult::OpenUpdatePage
+            }
             FpNav::Confirm | FpNav::Back => {
                 *screen = FpScreen::main();
                 FpResult::Stay
@@ -1447,9 +1458,10 @@ pub fn draw(
         FpScreen::Matchmaking { status } => {
             matchmaking::draw(canvas, fonts, &scale, status, username)?
         }
-        FpScreen::ConnectionFailed { lines } => {
-            connection_failed::draw(canvas, fonts, &scale, lines, username)?
-        }
+        FpScreen::ConnectionFailed {
+            lines,
+            update_required,
+        } => connection_failed::draw(canvas, fonts, &scale, lines, *update_required, username)?,
         FpScreen::DiscordConnect { status } => {
             discord_connect::draw(canvas, fonts, &scale, status, username)?
         }

@@ -405,6 +405,16 @@ pub fn test_state(name: &str) -> Option<AppState> {
                     "Log: freeplay-net.log".into(),
                     "OK Incident report submitted automatically".into(),
                 ],
+                update_required: false,
+            }))
+        }
+        "fp:update" => {
+            return Some(AppState::FpUi(crate::fp_ui::FpScreen::ConnectionFailed {
+                lines: vec![
+                    "WARN Online play needs Freeplay v0.12.0. You have v0.11.0.".into(),
+                    format!("OK {}", crate::matchmaking::RELEASES_URL),
+                ],
+                update_required: true,
             }))
         }
         "fp:discord" => {
@@ -539,6 +549,24 @@ pub fn test_state(name: &str) -> Option<AppState> {
                 challenge_pick: None,
                 incoming: None,
                 quick_match_status: Some("Entering queue as SUDDEN_RECLINE".into()),
+            }))
+        }
+        "fp:lobby:notice" => {
+            return Some(AppState::FpUi(crate::fp_ui::FpScreen::Lobby {
+                tab: 0,
+                host_join_focus: 0,
+                cursor: 0,
+                lobbies: Vec::new(),
+                status: String::new(),
+                chat: Vec::new(),
+                presence: Vec::new(),
+                live_matches: Vec::new(),
+                challenge_pick: None,
+                incoming: None,
+                quick_match_status: Some(
+                    "Waiting for opponent...\n1 player waiting with a different ROM (yours: 3ade43d7)"
+                        .into(),
+                ),
             }))
         }
         "fp:lobby:host" => {

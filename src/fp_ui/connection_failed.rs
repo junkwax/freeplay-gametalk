@@ -32,6 +32,7 @@ pub fn draw(
     fonts: &mut FpFontCache,
     scale: &Scale,
     lines: &[String],
+    update_required: bool,
     username: &str,
 ) -> Result<(), String> {
     chrome::draw_background_accents_no_glow(canvas, scale)?;
@@ -68,7 +69,11 @@ pub fn draw(
         canvas,
         FpFont::ChakraPetchSemiBold,
         scale.font_px(13.0),
-        "CONNECTION FAILED",
+        if update_required {
+            "UPDATE REQUIRED"
+        } else {
+            "CONNECTION FAILED"
+        },
         ex,
         ey,
         theme::ACCENT,
@@ -80,7 +85,11 @@ pub fn draw(
         canvas,
         FpFont::SairaCondensedBold,
         scale.font_px(34.0),
-        "NETPLAY SESSION COULD NOT START",
+        if update_required {
+            "A NEW VERSION OF FREEPLAY IS OUT"
+        } else {
+            "NETPLAY SESSION COULD NOT START"
+        },
         tx,
         ty,
         theme::TEXT,
@@ -123,11 +132,12 @@ pub fn draw(
     let btn_w = CARD_W - PAD_X * 2.0;
     canvas.set_draw_color(theme::ACCENT);
     canvas.fill_rect(Some(scale.rect(content_x, y, btn_w, BTN_H)))?;
-    let (bw, bh) = fonts.text_size(
-        FpFont::SairaCondensedBold,
-        scale.font_px(21.0),
-        "RETURN TO MENU",
-    );
+    let button = if update_required {
+        "OPEN DOWNLOAD PAGE"
+    } else {
+        "RETURN TO MENU"
+    };
+    let (bw, bh) = fonts.text_size(FpFont::SairaCondensedBold, scale.font_px(21.0), button);
     let (bx, by) = scale.point(
         content_x + btn_w / 2.0 - (bw as f32 / scale.s) / 2.0,
         y + BTN_H / 2.0 - (bh as f32 / scale.s) / 2.0,
@@ -136,7 +146,7 @@ pub fn draw(
         canvas,
         FpFont::SairaCondensedBold,
         scale.font_px(21.0),
-        "RETURN TO MENU",
+        button,
         bx,
         by,
         Color::RGB(255, 255, 255),
@@ -147,7 +157,11 @@ pub fn draw(
         fonts,
         scale,
         &[chrome::PROMPT_SELECT],
-        chrome::FooterRight::Text("INCIDENT REPORT \u{b7} freeplay-net.log"),
+        chrome::FooterRight::Text(if update_required {
+            "BACK RETURNS TO MENU"
+        } else {
+            "INCIDENT REPORT \u{b7} freeplay-net.log"
+        }),
     )?;
     Ok(())
 }

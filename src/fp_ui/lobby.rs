@@ -340,6 +340,7 @@ fn draw_quick_match(
             )?;
         }
         Some(status) => {
+            let (status, notice) = super::matchmaking::split_status(status);
             let line = format!("{status}{}", super::matchmaking::dots());
             let (tx, ty) = scale.point(text_x, cy - 90.0);
             fonts.draw(
@@ -356,10 +357,16 @@ fn draw_quick_match(
                 canvas,
                 FpFont::SairaSemiBold,
                 scale.font_px(16.0),
-                "Matching by connection quality \u{b7} Best of 1 \u{b7} No time limit",
+                notice.unwrap_or(
+                    "Matching by connection quality \u{b7} Best of 1 \u{b7} No time limit",
+                ),
                 sx,
                 sy,
-                Color::RGB(0x8a, 0x8a, 0x92),
+                if notice.is_some() {
+                    theme::WARNING
+                } else {
+                    Color::RGB(0x8a, 0x8a, 0x92)
+                },
             )?;
             let (px, py) = scale.point(text_x, cy);
             fonts.draw(
