@@ -267,6 +267,61 @@ impl RelaySocket {
         relay_diagnostics(&self.registered, &self.peer_ready, &self.data_received)
     }
 
+    /// Switch to short blocking reads for the pre-session exchange
+    /// (`matchmaking::measure_rtt_relay`), and back to the non-blocking mode
+    /// GGRS needs.
+    pub fn set_presession_blocking(&self, on: bool) -> io::Result<()> {
+        if on {
+            self.sock.set_nonblocking(false)?;
+            self.sock.set_read_timeout(Some(Duration::from_millis(5)))
+        } else {
+            self.sock.set_nonblocking(true)
+        }
+    }
+
+    /// Send a raw payload to the partner (wrapped as relay DATA). Pre-session
+    /// only: GGRS traffic goes through `NonBlockingSocket::send_to`.
+    pub fn send_payload(&self, payload: &[u8]) -> io::Result<()> {
+        let mut pkt = Vec::with_capacity(1 + payload.len());
+        pkt.push(TAG_DATA);
+        pkt.extend_from_slice(payload);
+        self.sock.send_to(&pkt, self.relay_addr).map(|_| ())
+    }
+
+    /// Receive one partner payload into `buf`, or `None` on a timeout or a
+    /// control packet. Control replies and chat are recorded exactly as
+    /// `receive_all_messages` records them, so nothing that arrives during
+    /// the exchange is lost except GGRS messages, which GGRS re-sends.
+    pub fn recv_payload(&self, buf: &mut [u8]) -> Option<usize> {
+        let mut raw = [0u8; 2048];
+        let n = match self.sock.recv_from(&mut raw) {
+            Ok((n, _)) if n >= 1 => n,
+            _ => return None,
+        };
+        match raw[0] {
+            TAG_DATA => {
+                set_flag(&self.data_received);
+                let payload = &raw[1..n];
+                if let Some(text) = payload.strip_prefix(CHAT_PREFIX) {
+                    push_chat(&self.chat_inbox, text);
+                    return None;
+                }
+                let len = payload.len().min(buf.len());
+                buf[..len].copy_from_slice(&payload[..len]);
+                Some(len)
+            }
+            TAG_PEER_READY => {
+                set_flag(&self.peer_ready);
+                None
+            }
+            TAG_REGISTERED => {
+                set_flag(&self.registered);
+                None
+            }
+            _ => None,
+        }
+    }
+
     pub fn chat_handle(&self) -> io::Result<RelayChatHandle> {
         Ok(RelayChatHandle {
             sock: self.sock.try_clone()?,
@@ -319,36 +374,16 @@ impl NonBlockingSocket<SocketAddr> for RelaySocket {
             match self.sock.recv_from(&mut buf) {
                 Ok((n, _from)) if n >= 1 => match buf[0] {
                     TAG_DATA => {
-                        if let Ok(mut g) = self.data_received.lock() {
-                            *g = true;
-                        }
+                        set_flag(&self.data_received);
                         let payload = &buf[1..n];
                         if let Some(text) = payload.strip_prefix(CHAT_PREFIX) {
-                            if let Ok(text) = std::str::from_utf8(text) {
-                                let text = text.trim();
-                                if !text.is_empty() {
-                                    if let Ok(mut inbox) = self.chat_inbox.lock() {
-                                        inbox.push_back(text.chars().take(180).collect());
-                                        while inbox.len() > 8 {
-                                            inbox.pop_front();
-                                        }
-                                    }
-                                }
-                            }
+                            push_chat(&self.chat_inbox, text);
                         } else if let Ok(m) = bincode::deserialize::<Message>(payload) {
                             out.push((self.peer_label, m));
                         }
                     }
-                    TAG_PEER_READY => {
-                        if let Ok(mut g) = self.peer_ready.lock() {
-                            *g = true;
-                        }
-                    }
-                    TAG_REGISTERED => {
-                        if let Ok(mut g) = self.registered.lock() {
-                            *g = true;
-                        }
-                    }
+                    TAG_PEER_READY => set_flag(&self.peer_ready),
+                    TAG_REGISTERED => set_flag(&self.registered),
                     TAG_ERROR if n >= 3 => {
                         let code = buf[1];
                         let msg_len = buf[2] as usize;
@@ -367,6 +402,28 @@ impl NonBlockingSocket<SocketAddr> for RelaySocket {
             }
         }
         out
+    }
+}
+
+fn set_flag(flag: &Arc<Mutex<bool>>) {
+    if let Ok(mut g) = flag.lock() {
+        *g = true;
+    }
+}
+
+fn push_chat(inbox: &Arc<Mutex<VecDeque<String>>>, text: &[u8]) {
+    let Ok(text) = std::str::from_utf8(text) else {
+        return;
+    };
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    if let Ok(mut inbox) = inbox.lock() {
+        inbox.push_back(text.chars().take(180).collect());
+        while inbox.len() > 8 {
+            inbox.pop_front();
+        }
     }
 }
 

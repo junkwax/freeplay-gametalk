@@ -1568,6 +1568,7 @@ fn install_native_crash_handler() {
 
     unsafe extern "system" fn handler(info: *mut ExceptionPointers) -> i32 {
         const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
+        log::flush_from_crash();
         if let Some(info) = info.as_ref() {
             if let Some(rec) = info.exception_record.as_ref() {
                 let code = rec.exception_code;
@@ -1607,10 +1608,47 @@ fn install_native_crash_handler() {
 #[cfg(not(windows))]
 fn install_native_crash_handler() {}
 
+/// Session-start diagnostic line: console, freeplay-net.log, and the
+/// on-screen connect log.
+fn log_session_line(log: &mut Option<std::fs::File>, lines: &mut Vec<String>, line: String) {
+    println!("[net] {line}");
+    if let Some(f) = log.as_mut() {
+        use std::io::Write;
+        let _ = writeln!(f, "{line}");
+    }
+    lines.push(line);
+}
+
+fn input_delay_line(input_delay: u32, auto: bool, rtt_ms: Option<u32>) -> String {
+    format!(
+        "[session] input delay {input_delay}f (auto={auto} rtt={})",
+        rtt_ms.map_or("n/a".to_string(), |r| format!("{r}ms"))
+    )
+}
+
+/// What the pre-session exchange learned about the two start states. A
+/// mismatch means the match will desync at the first checksum.
+fn boot_check_line() -> String {
+    match matchmaking::last_boot_check() {
+        matchmaking::BootCheck::Match => "[session] boot state matches peer".to_string(),
+        matchmaking::BootCheck::Mismatch { mine, theirs } => format!(
+            "[session] WARNING boot state DIFFERS from peer \
+             (mine {mine:016x}, theirs {theirs:016x}): \
+             this match will desync - core options, NVRAM \
+             or core build differ"
+        ),
+        matchmaking::BootCheck::PeerSilent => {
+            "[session] boot state unchecked (peer build sends no hash)".to_string()
+        }
+        matchmaking::BootCheck::Unknown => "[session] boot state unchecked".to_string(),
+    }
+}
+
 fn install_panic_incident_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default_hook(info);
+        log::flush_from_crash();
         let summary = if let Some(s) = info.payload().downcast_ref::<&str>() {
             (*s).to_string()
         } else if let Some(s) = info.payload().downcast_ref::<String>() {
@@ -1984,6 +2022,7 @@ fn run_sync_probe() -> Result<(), Box<dyn std::error::Error>> {
     println!("[sync-probe] boot {straight:016x} (must match on every run)");
     retro::set_silent(false);
     if !ok {
+        log::flush();
         std::process::exit(1);
     }
     Ok(())
@@ -2120,6 +2159,7 @@ fn run_audio_probe(frames: usize) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let _log_flush = log::ExitGuard;
     rom::init_override();
     adopt_packaged_working_dir();
 
@@ -6898,7 +6938,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 // Branch: relay vs direct UDP
                                 let result: Result<netplay::Session, Box<dyn std::error::Error>> =
                                     match transport {
-                                        matchmaking::MatchTransport::Relay { socket } => {
+                                        matchmaking::MatchTransport::Relay { socket, rtt_ms } => {
                                             let peer_label = socket.peer_label();
                                             let relay_diag = socket.diagnostics();
                                             relay_chat = match socket.chat_handle() {
@@ -6923,13 +6963,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 relay_diag.data_received
                                             );
 
+                                            let input_delay = netplay::session_input_delay(
+                                                cfg.input_delay_auto,
+                                                cfg.input_delay,
+                                                rtt_ms,
+                                            );
+                                            log_session_line(
+                                                &mut log,
+                                                &mut lines,
+                                                input_delay_line(input_delay, cfg.input_delay_auto, rtt_ms),
+                                            );
+                                            log_session_line(&mut log, &mut lines, boot_check_line());
                                             let log_ref = &mut log;
                                             let lines_ref = &mut lines;
                                             netplay::start_session_with_socket(
                                                 local_handle,
                                                 peer_label,
                                                 socket,
-                                                cfg.input_delay,
+                                                input_delay,
                                                 |line: &str| {
                                                     println!("[net] {}", line);
                                                     if let Some(f) = log_ref.as_mut() {
@@ -6952,40 +7003,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 cfg.input_delay,
                                                 rtt_ms,
                                             );
-                                            let delay_line = format!(
-                                                "[session] input delay {input_delay}f (auto={} rtt={})",
-                                                cfg.input_delay_auto,
-                                                rtt_ms.map_or("n/a".to_string(), |r| format!("{r}ms"))
+                                            log_session_line(
+                                                &mut log,
+                                                &mut lines,
+                                                input_delay_line(input_delay, cfg.input_delay_auto, rtt_ms),
                                             );
-                                            println!("[net] {delay_line}");
-                                            if let Some(f) = log.as_mut() {
-                                                use std::io::Write;
-                                                let _ = writeln!(f, "{delay_line}");
-                                            }
-                                            lines.push(delay_line);
-                                            let boot_line = match matchmaking::last_boot_check() {
-                                                matchmaking::BootCheck::Match => {
-                                                    "[session] boot state matches peer".to_string()
-                                                }
-                                                matchmaking::BootCheck::Mismatch { mine, theirs } => format!(
-                                                    "[session] WARNING boot state DIFFERS from peer \
-                                                     (mine {mine:016x}, theirs {theirs:016x}): \
-                                                     this match will desync - core options, NVRAM \
-                                                     or core build differ"
-                                                ),
-                                                matchmaking::BootCheck::PeerSilent => {
-                                                    "[session] boot state unchecked (peer build sends no hash)".to_string()
-                                                }
-                                                matchmaking::BootCheck::Unknown => {
-                                                    "[session] boot state unchecked".to_string()
-                                                }
-                                            };
-                                            println!("[net] {boot_line}");
-                                            if let Some(f) = log.as_mut() {
-                                                use std::io::Write;
-                                                let _ = writeln!(f, "{boot_line}");
-                                            }
-                                            lines.push(boot_line);
+                                            log_session_line(&mut log, &mut lines, boot_check_line());
                                             let log_ref = &mut log;
                                             let lines_ref = &mut lines;
                                             netplay::start_session_verbose(
