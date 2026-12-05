@@ -528,6 +528,7 @@ pub fn run_pair() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("[net-probe] {}", if ok { "PASS" } else { "FAIL" });
     if !ok {
+        crate::log::flush();
         std::process::exit(1);
     }
     Ok(())

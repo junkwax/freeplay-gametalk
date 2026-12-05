@@ -215,6 +215,8 @@ pub enum MatchTransport {
     },
     Relay {
         socket: crate::relay_socket::RelaySocket,
+        /// Median RTT through the relay, measured like `Direct`'s.
+        rtt_ms: Option<u32>,
     },
 }
 
@@ -260,7 +262,8 @@ const BOOT_HASH_MAGIC: &[u8; 4] = b"FPBH";
 /// What the last post-punch exchange learned about the two start states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootCheck {
-    /// No exchange yet, or a relay match (no direct socket to swap on).
+    /// No exchange yet (direct-IP matches never run one), or no boot state
+    /// captured on our side.
     Unknown,
     /// The peer's build doesn't send a boot hash.
     PeerSilent,
@@ -623,7 +626,14 @@ fn cancel_match(token: &str, _session_id: &str) -> Result<(), String> {
 
 fn connect_relay(turn: &TurnConnectInfo) -> Result<MatchTransport, String> {
     crate::relay_socket::RelaySocket::connect(&turn.uri, &turn.username, &turn.password, GAME_PORT)
-        .map(|socket| MatchTransport::Relay { socket })
+        .map(|socket| {
+            let rtt_ms = measure_rtt_relay(&socket);
+            match rtt_ms {
+                Some(ms) => println!("[mm] measured RTT via relay: {ms}ms"),
+                None => println!("[mm] RTT measurement via relay got too few replies"),
+            }
+            MatchTransport::Relay { socket, rtt_ms }
+        })
         .map_err(|e| format!("relay connect failed: {e}"))
 }
 
@@ -3424,6 +3434,62 @@ fn hole_punch(peer_endpoint: &str, punch_at_ms: i64) -> Result<(SocketAddr, Opti
 /// magic), the same as the trailing punch packet already is.
 fn measure_rtt(sock: &UdpSocket, peer: SocketAddr) -> Option<u32> {
     sock.set_read_timeout(Some(Duration::from_millis(5))).ok();
+    exchange_rtt_and_boot(&DirectLink { sock, peer })
+}
+
+/// The same exchange over the relay, run once both sides have registered.
+/// Relay matches used to skip it, so they had no boot-state check (a
+/// frame-30 desync there could not be told apart from a bad start state) and
+/// always played at the manual input delay. The round trip measured here
+/// includes the relay hop, which is the path the match will actually use.
+/// An older peer forwards nothing back, so this reports `PeerSilent` and no
+/// RTT after the window, and its stray ping-pongs are dropped by GGRS.
+pub fn measure_rtt_relay(socket: &crate::relay_socket::RelaySocket) -> Option<u32> {
+    if socket.set_presession_blocking(true).is_err() {
+        return None;
+    }
+    let rtt = exchange_rtt_and_boot(&RelayLink(socket));
+    socket.set_presession_blocking(false).ok();
+    rtt
+}
+
+/// One packet path for the pre-session exchange. `recv` waits at most a few
+/// milliseconds and returns `None` on a timeout or a packet that isn't the
+/// peer's.
+trait ExchangeLink {
+    fn send(&self, pkt: &[u8]);
+    fn recv(&self, buf: &mut [u8]) -> Option<usize>;
+}
+
+struct DirectLink<'a> {
+    sock: &'a UdpSocket,
+    peer: SocketAddr,
+}
+
+impl ExchangeLink for DirectLink<'_> {
+    fn send(&self, pkt: &[u8]) {
+        self.sock.send_to(pkt, self.peer).ok();
+    }
+    fn recv(&self, buf: &mut [u8]) -> Option<usize> {
+        match self.sock.recv_from(buf) {
+            Ok((n, from)) if from == self.peer => Some(n),
+            _ => None,
+        }
+    }
+}
+
+struct RelayLink<'a>(&'a crate::relay_socket::RelaySocket);
+
+impl ExchangeLink for RelayLink<'_> {
+    fn send(&self, pkt: &[u8]) {
+        self.0.send_payload(pkt).ok();
+    }
+    fn recv(&self, buf: &mut [u8]) -> Option<usize> {
+        self.0.recv_payload(buf)
+    }
+}
+
+fn exchange_rtt_and_boot(link: &dyn ExchangeLink) -> Option<u32> {
     let start = Instant::now();
     let mut sent_at: Vec<Instant> = Vec::new();
     let mut samples: Vec<u32> = Vec::new();
@@ -3438,7 +3504,7 @@ fn measure_rtt(sock: &UdpSocket, peer: SocketAddr) -> Option<u32> {
             let mut bh = [0u8; 12];
             bh[..4].copy_from_slice(BOOT_HASH_MAGIC);
             bh[4..].copy_from_slice(&my_boot.to_le_bytes());
-            sock.send_to(&bh, peer).ok();
+            link.send(&bh);
         }
         if last_ping.elapsed() >= RTT_PING_EVERY && sent_at.len() < u16::MAX as usize {
             let seq = sent_at.len() as u16;
@@ -3448,22 +3514,21 @@ fn measure_rtt(sock: &UdpSocket, peer: SocketAddr) -> Option<u32> {
             pkt[4..6].copy_from_slice(&seq.to_le_bytes());
             pkt[6..8].copy_from_slice(&median.to_le_bytes());
             sent_at.push(Instant::now());
-            sock.send_to(&pkt, peer).ok();
+            link.send(&pkt);
             last_ping = Instant::now();
         }
-        let n = match sock.recv_from(&mut buf) {
-            Ok((n, from)) if from == peer => n,
-            _ => continue,
+        let Some(n) = link.recv(&mut buf) else {
+            continue;
         };
         let pkt = &buf[..n];
         if pkt == PUNCH_PAYLOAD {
             // Our closing punch was lost and the peer is still punching.
-            sock.send_to(PUNCH_PAYLOAD, peer).ok();
+            link.send(PUNCH_PAYLOAD);
         } else if n == 8 && &pkt[..4] == RTT_PING_MAGIC {
             let mut pong = [0u8; 6];
             pong[..4].copy_from_slice(RTT_PONG_MAGIC);
             pong[4..6].copy_from_slice(&pkt[4..6]);
-            sock.send_to(&pong, peer).ok();
+            link.send(&pong);
             let theirs = u16::from_le_bytes([pkt[6], pkt[7]]) as u32;
             if theirs > 0 {
                 peer_median = Some(theirs);
@@ -3659,6 +3724,67 @@ mod tests {
         let ours = super::measure_rtt(&a, b_addr);
         let theirs = peer_side.join().unwrap();
         // Loopback is sub-millisecond; anything measured at all must be tiny.
+        assert!(matches!(ours, Some(ms) if ms < 20), "ours={ours:?}");
+        assert!(matches!(theirs, Some(ms) if ms < 20), "theirs={theirs:?}");
+    }
+
+    /// Two clients through a stand-in for freeplay-relay: REGISTER is acked
+    /// with REGISTERED, PEER_READY goes out once both are in, and DATA is
+    /// forwarded to the other client.
+    #[test]
+    fn rtt_exchange_measures_both_ways_over_relay() {
+        use crate::relay_socket::RelaySocket;
+        use std::net::UdpSocket;
+        use std::time::{Duration, Instant};
+
+        let relay = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let relay_uri = format!("relay://{}", relay.local_addr().unwrap());
+        relay.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        std::thread::spawn(move || {
+            let mut clients: Vec<std::net::SocketAddr> = Vec::new();
+            let mut buf = [0u8; 2048];
+            let until = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < until {
+                let Ok((n, from)) = relay.recv_from(&mut buf) else {
+                    continue;
+                };
+                match buf[0] {
+                    0x01 => {
+                        if !clients.contains(&from) {
+                            clients.push(from);
+                        }
+                        relay.send_to(&[0x02], from).ok();
+                        if clients.len() == 2 {
+                            for c in &clients {
+                                relay.send_to(&[0x05], *c).ok();
+                            }
+                        }
+                    }
+                    0x04 => {
+                        if let Some(to) = clients.iter().find(|c| **c != from) {
+                            relay.send_to(&buf[..n], *to).ok();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let hmac = "00".repeat(32);
+        let room = "00000000-0000-0000-0000-000000000000";
+        let connect = move |role: u8| {
+            let uri = relay_uri.clone();
+            let hmac = hmac.clone();
+            std::thread::spawn(move || {
+                let sock =
+                    RelaySocket::connect(&uri, &format!("{role}:0:{room}"), &hmac, 0).unwrap();
+                assert!(sock.is_peer_ready());
+                super::measure_rtt_relay(&sock)
+            })
+        };
+        let host = connect(0);
+        let guest = connect(1);
+        let (ours, theirs) = (host.join().unwrap(), guest.join().unwrap());
         assert!(matches!(ours, Some(ms) if ms < 20), "ours={ours:?}");
         assert!(matches!(theirs, Some(ms) if ms < 20), "theirs={theirs:?}");
     }
