@@ -1,0 +1,31 @@
+diff --git a/src/burn/drv/midway/d_tunit.cpp b/src/burn/drv/midway/d_tunit.cpp
+index 1ff7bab..4265f94 100644
+--- a/src/burn/drv/midway/d_tunit.cpp
++++ b/src/burn/drv/midway/d_tunit.cpp
+@@ -653,6 +653,13 @@ static struct BurnRomInfo mk2RomDesc[] = {
+ 	{ "l1_mortal_kombat_ii_game_rom_uj17.uj17",	0x100000, 0x218de160, 3 | BRF_GRA | BRF_ESS | TUNIT_GFX(0x08, 1) }, // 17
+ 	{ "l1_mortal_kombat_ii_game_rom_ug22.ug22",	0x100000, 0x154d53b1, 3 | BRF_GRA | BRF_ESS | TUNIT_GFX(0x08, 2) }, // 18
+ 	{ "l1_mortal_kombat_ii_game_rom_uj22.uj22",	0x100000, 0x8891d785, 3 | BRF_GRA | BRF_ESS | TUNIT_GFX(0x08, 3) }, // 19
++
++	// Image bank 3: sockets every retail board leaves empty. MK2 rev 4.1
++	// fills them and looks for "MK2BANK3" at its first byte on power-up.
++	{ "ug18.ug18",	0x100000, 0x35387ca5, 3 | BRF_GRA | BRF_OPT | TUNIT_GFX(0x0c, 0) }, // 20
++	{ "uj18.uj18",	0x100000, 0x118f94ea, 3 | BRF_GRA | BRF_OPT | TUNIT_GFX(0x0c, 1) }, // 21
++	{ "ug23.ug23",	0x100000, 0xdb09d5c9, 3 | BRF_GRA | BRF_OPT | TUNIT_GFX(0x0c, 2) }, // 22
++	{ "uj23.uj23",	0x100000, 0xa2de6241, 3 | BRF_GRA | BRF_OPT | TUNIT_GFX(0x0c, 3) }, // 23
+ };
+ 
+ STD_ROM_PICK(mk2)
+diff --git a/src/burn/drv/midway/midtunit.cpp b/src/burn/drv/midway/midtunit.cpp
+index 5d9fc51..0e28c2e 100644
+--- a/src/burn/drv/midway/midtunit.cpp
++++ b/src/burn/drv/midway/midtunit.cpp
+@@ -343,7 +343,7 @@ static INT32 LoadGfxBanks()
+ 			UINT32 addr = TUNIT_GFX_ADR(pri.nType) << 20;
+ 			UINT32 offs = TUNIT_GFX_OFF(pri.nType);
+ 
+-			if (BurnLoadRom(DrvGfxROM + addr + offs, i, 4) != 0) {
++			if (BurnLoadRom(DrvGfxROM + addr + offs, i, 4) != 0 && !(pri.nType & BRF_OPT)) {
+ 				return 1;
+ 			}
+ 		}
