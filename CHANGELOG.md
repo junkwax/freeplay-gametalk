@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.12.0 - 2027-01-01
+
+**0.12.0 does not match 0.11.x players.** The emulator core changed, so
+both sides need this version, and the same ROM.
+
+### Added
+
+- **Mortal Kombat II rev 4.1's extra art.** Rev 4.1 on the T-unit board adds
+  a fourth bank of image chips (`ug18`, `uj18`, `ug23`, `uj23`). The bundled
+  emulator core now loads them from `mk2.zip`, so the game shows the art
+  stored there, such as the Warrior Shrine, instead of its stand-ins. There
+  is nothing to turn on. ROMs without those chips run as before.
+
 ## 0.11.1 - 2026-12-04
 
 **0.11.1 does not match 0.11.0 players.** Update both sides. From now on
